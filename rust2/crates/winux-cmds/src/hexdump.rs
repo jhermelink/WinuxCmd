@@ -1406,7 +1406,9 @@ fn apply_unit(
             }
             ConvKind::Str => {
                 let mut seg = String::new();
-                for k in 0..avail {
+                // Precision limits display, not the bytes consumed by an explicit count.
+                let shown = parse_printf_spec(&item.flags).6.unwrap_or(avail).min(avail);
+                for k in 0..shown {
                     let b = data[local + k];
                     if b == 0 {
                         break;
@@ -2552,6 +2554,27 @@ mod tests {
     }
 
     #[test]
+    fn string_precision_preserves_explicit_byte_consumption() {
+        let data = b"abcdefghijklmnopQRSTUVWXabcdefgh";
+        for (fmt, input, expected) in [
+            (r#"/16 "%.2s""#, &data[..16], "ab"),
+            (r#"/16 "%.2s""#, &data[..], "abQR"),
+            (r#"/16 "%.2s" /1 "%02x""#, &data[..17], "ab51"),
+            (r#"/16 "%5.2s""#, &data[..16], "   ab"),
+            (r#"/16 "%-5.2s""#, &data[..16], "ab   "),
+            (r#"/16 "%.0s""#, &data[..16], ""),
+            (r#"/16 "%.2s""#, &data[..17], "abQ"),
+            (r#"/16 "%.2s""#, &b"a\0cdefghijklmnop"[..], "a"),
+            (r#"/16 "%s""#, &data[..16], "abcdefghijklmnop"),
+        ] {
+            let (rc, out, err) = run_bytes(&["-e", fmt], input);
+            assert_eq!(rc, 0, "{fmt}");
+            assert!(err.is_empty(), "{fmt}: {err:?}");
+            assert_eq!(out, expected.as_bytes(), "{fmt}");
+        }
+    }
+
+    #[test]
     fn format_file_reports_bad_format_with_the_line_terminator() {
         // getline() keeps the line terminator and util-linux echoes the
         // line as read (probed 2.39.3).
@@ -2568,6 +2591,7 @@ mod tests {
             run(b"%q\n"),
             (1, "hexdump: bad format {%q\n}\n".to_string())
         );
+        assert_eq!(run(b"  %q\n"), run(b"%q\n"));
         assert_eq!(
             run(b"2/9223372036854775808 \"%s\"\n"),
             (
